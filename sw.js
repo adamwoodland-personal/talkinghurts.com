@@ -8,7 +8,7 @@
 //  - Cross-origin (the Hugging Face voice downloads) is deliberately not intercepted:
 //    vits-web keeps downloaded voices in its own browser storage.
 //  - Bump CACHE on every deploy that changes a precached file, or a /lib/ binary.
-const CACHE = 'th-v9';
+const CACHE = 'th-v10';
 // "/" and folder URLs only, never ".../index.html": since 2026-11-27 those 301 to their folder, and a cached
 // redirect cannot be served for a navigation (Chromium refuses it), which would break the offline fallback.
 const CORE = [
