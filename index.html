@@ -135,7 +135,7 @@
   <div id="setSheet">
     <h2>Settings</h2>
     <label class="setLbl" for="setName">Your name <span class="setHint">adds "My name is …" to Medical and Out</span></label>
-    <input id="setName" type="text" autocomplete="name" placeholder="e.g. Alex Smith">
+    <input id="setName" type="text" autocomplete="name" spellcheck="false" placeholder="e.g. Alex Smith">
     <label class="setLbl" for="setEmergency">Emergency number <span class="setHint">adds "Call … please" to Help</span></label>
     <select id="setEmergency"></select>
 
@@ -157,12 +157,12 @@
     <h3 class="setSub">Your tabs <span class="setHint">extra contexts of your own - each learns its own phrases</span></h3>
     <div id="ctxList"></div>
     <div class="ctxAdd">
-      <input id="ctxEmoji" type="text" maxlength="4" placeholder="⭐" aria-label="Emoji for the tab">
+      <input id="ctxEmoji" type="text" maxlength="4" spellcheck="false" placeholder="⭐" aria-label="Emoji for the tab">
       <input id="ctxName" type="text" placeholder="Name, e.g. Work">
       <button id="addCtxBtn">+ Add tab</button>
     </div>
 
-    <h3 class="setSub">Learned phrases <span class="setHint">everything the app has learned, most-used first - remove anything you don't want suggested (you can also long-press a suggestion)</span></h3>
+    <h3 class="setSub">Learned phrases <span class="setHint">everything the app has learned, most-used first - remove anything you don't want suggested (you can also long-press a suggestion). Forgetting a phrase removes it from every tab, History and saved audio.</span></h3>
     <select id="phraseCtx" aria-label="Tab to show phrases for"></select>
     <div id="phraseList"></div>
 

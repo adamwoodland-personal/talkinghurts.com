@@ -232,6 +232,7 @@ function learn(text) {
   const rec = own(c.sentences, text) || (c.sentences[text] = { c: 0, t: 0 });
   rec.c += 1;
   rec.t = Date.now();
+  forgottenNow.delete(text.toLowerCase()); // said again: its audio may be cached again
   saveModel();
 }
 
@@ -364,7 +365,7 @@ function attachLongPressForget(chip, text) {
         yes.className = "lift danger";
         yes.setAttribute("role", "button");
         yes.textContent = "Forget";
-        yes.onclick = (ev) => { ev.stopPropagation(); forgetPhrase(ctx, text); toast("Forgotten"); renderSuggestions(); };
+        yes.onclick = (ev) => { ev.stopPropagation(); forgotToast(forgetPhrase(text)); renderSuggestions(); };
         chip.appendChild(yes);
       }
       const no = document.createElement("span");
@@ -413,18 +414,26 @@ if ("audioSession" in navigator) {
 }
 
 // --- IndexedDB blob cache -------------------------------------------------
+// Each clip is stored under its voice and a SHA-256 of the sentence (lower-cased), never the
+// sentence itself, so the list of keys doesn't read as a list of what was said. Before
+// 2026-12-14 the keys were "voice|sentence" in a database called th-audio: boot deletes it.
 function openDB() {
   return new Promise((res, rej) => {
     // Some WebKit versions never answer indexedDB.open: speech must not wait on the cache.
     setTimeout(() => rej(new Error("audio cache did not open")), 2000);
-    const req = indexedDB.open("th-audio", 1);
+    const req = indexedDB.open("th-clips", 1);
     req.onupgradeneeded = () => req.result.createObjectStore("clips");
-    req.onsuccess = () => res(req.result);
+    req.onsuccess = () => { req.result.onversionchange = () => req.result.close(); res(req.result); };
     req.onerror = () => rej(req.error);
   });
 }
-async function cacheGet(key) {
+async function textHash(text) {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text.toLowerCase()));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+async function cacheGet(voice, text) {
   try {
+    const key = voice + "|" + await textHash(text);
     const db = await openDB();
     return await new Promise((res) => {
       const req = db.transaction("clips").objectStore("clips").get(key);
@@ -433,11 +442,34 @@ async function cacheGet(key) {
     });
   } catch { return null; }
 }
-async function cachePut(key, blob) {
+// Sentences (lower-cased) forgotten this session. A synthesis can take seconds on a phone, so
+// one still running when its sentence is forgotten must not store the clip afterwards.
+// Saying the sentence again (learn()) takes it off the list.
+const forgottenNow = new Set();
+async function cachePut(voice, text, blob) {
   try {
+    const key = voice + "|" + await textHash(text);
     const db = await openDB();
+    // Checked last, with no wait before the put: a forget either is seen here or creates its
+    // delete after this put, and IndexedDB runs the two in that order.
+    if (forgottenNow.has(text.toLowerCase())) return;
     db.transaction("clips", "readwrite").objectStore("clips").put(blob, key);
   } catch {}
+}
+// Deletes the clips of these sentences for every voice (used when phrases are forgotten).
+// The Help pre-cache phrases keep theirs: every device with a voice holds them whether or
+// not they were ever said, and the Help tab must never wait on synthesis.
+async function cacheForget(texts) {
+  const help = new Set([...SEEDS.help, ...personalSeeds("help")].map((t) => t.toLowerCase()));
+  texts = texts.filter((t) => !help.has(t.toLowerCase()));
+  for (const t of texts) forgottenNow.add(t.toLowerCase());
+  if (!texts.length) return;
+  try {
+    const hashes = await Promise.all(texts.map(textHash));
+    const db = await openDB();
+    const clips = db.transaction("clips", "readwrite").objectStore("clips");
+    for (const h of hashes) for (const v of VOICES) clips.delete(v.id + "|" + h);
+  } catch (e) { console.warn("Couldn't delete saved audio:", e); }
 }
 
 // --- Piper (vits-web) ------------------------------------------------------
@@ -469,11 +501,14 @@ async function precacheHelpAudio() {
   try {
     const phrases = [...SEEDS.help, ...personalSeeds("help")];
     for (const text of phrases) {
+      const voice = voiceId;
       if (!piperReady) break;                       // voice switched away mid-run
-      const key = voiceId + "|" + text.toLowerCase();
-      if (await cacheGet(key)) continue;
-      const blob = await tts.predict({ text, voiceId });
-      await cachePut(key, blob);
+      if (await cacheGet(voice, text)) continue;
+      // Checked again after the wait: predicting with a voice that isn't downloaded would
+      // download it from Hugging Face without the person asking.
+      if (!piperReady || voiceId !== voice) break;
+      const blob = await tts.predict({ text, voiceId: voice });
+      await cachePut(voice, text, blob);
       await new Promise((r) => setTimeout(r, 250)); // keep the UI responsive
     }
   } catch (e) {
@@ -605,11 +640,11 @@ async function speakText(text) {
   player.play().catch(() => {});
 
   try {
-    const key = voiceId + "|" + text.toLowerCase();
-    let blob = await cacheGet(key);
+    let blob = await cacheGet(voiceId, text);
     if (!blob && piperReady) {
-      blob = await tts.predict({ text, voiceId });
-      cachePut(key, blob);
+      const voice = voiceId; // the clip is filed under the voice that made it
+      blob = await tts.predict({ text, voiceId: voice });
+      cachePut(voice, text, blob);
     }
     if (blob) {
       player.src = URL.createObjectURL(blob);
@@ -779,10 +814,12 @@ function renderCustomCtxList() {
     del.onclick = () => {
       const n2 = Object.keys(own(model.contexts, c.id)?.sentences || {}).length;
       if (!confirm(`Remove the "${c.name}" tab${n2 ? ` and its ${n2} learned phrase${n2 === 1 ? "" : "s"}` : ""}?`)) return;
+      const learned = Object.keys(own(model.contexts, c.id)?.sentences || {});
       customCtx = customCtx.filter((x) => x !== c);
       delete model.contexts[c.id];
       places = places.filter((p) => p.ctx !== c.id);   // geofences pointing at it go too
-      saveState();                                      // all three changes in one write
+      dropCopies(learned.filter((t) => !learnedAnywhere(t))); // its phrases leave History and the audio cache, unless another tab knows them
+      saveState();                                      // all the changes in one write
       if (ctx === c.id) { ctx = "general"; store(LS_CTX, ctx); }
       renderContexts();
       renderSuggestions();
@@ -808,11 +845,26 @@ $("addCtxBtn").onclick = () => {
 
 /* ---- learned-phrase manager ---- */
 
-function forgetPhrase(context, text) {
-  if (!learnedRec(context, text)) return false;
-  delete model.contexts[context].sentences[text];
-  saveModel();
-  return true;
+// Forgetting a phrase removes every copy the app keeps: its learned record in every tab,
+// its History entry and its saved audio for every voice (bar the Help pre-cache, see
+// cacheForget). Only a backup file exported earlier still has it. Returns whether the
+// change was saved.
+const learnedAnywhere = (text) => Object.keys(model.contexts).some((id) => !!learnedRec(id, text));
+function dropCopies(texts) {
+  const gone = new Set(texts);
+  hist = hist.filter((h) => !gone.has(h.text));
+  cacheForget(texts);
+}
+function forgetPhrase(text) {
+  for (const id of Object.keys(model.contexts)) {
+    if (learnedRec(id, text)) delete model.contexts[id].sentences[text];
+  }
+  dropCopies([text]);
+  return saveState();
+}
+function forgotToast(saved) {
+  if (saved) toast("Forgotten");
+  else toast("Forgotten for now, but this device couldn't save that - the phrase will be back when the app reopens.", true);
 }
 
 function renderPhraseManager() {
@@ -845,7 +897,7 @@ function renderPhraseManager() {
     const del = document.createElement("button");
     del.textContent = "✕";
     del.title = "Forget this phrase";
-    del.onclick = () => { forgetPhrase(sel.value, text); renderPhraseManager(); renderSuggestions(); };
+    del.onclick = () => { if (!forgetPhrase(text)) forgotToast(false); renderPhraseManager(); renderSuggestions(); };
     row.append(label, del);
     list.appendChild(row);
   }
@@ -1145,6 +1197,10 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) geoC
 
 // iOS loads voices asynchronously; poke the list early so the fallback works.
 window.speechSynthesis?.getVoices(); // a bare speechSynthesis would throw where it is missing
+
+// The audio cache before 2026-12-14, keyed by the sentences themselves (see openDB). Deleting
+// a database that isn't there does nothing; one an older open tab still uses goes when it closes.
+try { indexedDB.deleteDatabase("th-audio"); } catch {}
 
 renderContexts();
 renderVoices();
