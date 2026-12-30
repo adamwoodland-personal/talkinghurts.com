@@ -223,6 +223,13 @@ function predict() {
     .map(([w]) => w)
     .slice(0, 8);
 
+  // Help with an empty bar: every urgent phrase, always there and always in the same order,
+  // whatever has been said. Phrases learned in Help come after them.
+  if (ctx === "help" && !prefix) {
+    const urgent = [...personalSeeds("help"), ...SEEDS.help];
+    const learned = completions.filter((c) => !urgent.includes(c.text)).slice(0, 4);
+    return { completions: [...urgent.map((text) => ({ text })), ...learned], wordList };
+  }
   return { completions: completions.slice(0, 4), wordList };
 }
 
@@ -243,7 +250,21 @@ function pushHistory(text) {
 
 /* ============================== rendering ============================== */
 
+// Remembers which button has the keyboard's focus, by its place in its list, because the lists are
+// rebuilt on every change. Calling the result puts the focus back there (on the button now in that
+// place), so building a sentence by keyboard or switch doesn't start again from the top each time.
+function focusSpot() {
+  const el = document.activeElement;
+  const box = el?.closest("#contexts, #sentenceBar, #completions, #words");
+  const i = box ? [...box.querySelectorAll("button")].indexOf(el) : -1;
+  return () => {
+    const now = box && !el.isConnected ? [...box.querySelectorAll("button")] : [];
+    (el?.isConnected ? el : now[Math.min(i, now.length - 1)])?.focus({ preventScroll: true });
+  };
+}
+
 function renderContexts() {
+  const refocus = focusSpot();
   $("contexts").innerHTML = "";
   for (const c of allContexts()) {
     const b = document.createElement("button");
@@ -258,6 +279,7 @@ function renderContexts() {
     };
     $("contexts").appendChild(b);
   }
+  refocus();
 }
 
 function renderSentence() {
@@ -270,7 +292,7 @@ function renderSentence() {
     bar.appendChild(p);
   } else {
     words.forEach((w, i) => {
-      const t = document.createElement("span");
+      const t = document.createElement("button");
       t.className = "token";
       t.textContent = w;
       t.title = "Remove this word and everything after it";
@@ -282,9 +304,13 @@ function renderSentence() {
   btns.id = "barBtns";
   const back = document.createElement("button");
   back.textContent = "⌫";
+  back.title = "Remove the last word";
+  back.setAttribute("aria-label", back.title);
   back.onclick = () => { words.pop(); refresh(); };
   const clear = document.createElement("button");
   clear.textContent = "✕";
+  clear.title = "Clear the sentence";
+  clear.setAttribute("aria-label", clear.title);
   clear.onclick = () => { words = []; refresh(); };
   btns.append(back, clear);
   bar.appendChild(btns);
@@ -292,19 +318,25 @@ function renderSentence() {
 
 function renderSuggestions() {
   const { completions, wordList } = predict();
+  const refocus = focusSpot();
 
   const compEl = $("completions");
   compEl.innerHTML = "";
   $("completionsHead").textContent = words.length ? "Finish the sentence" : "Say it in one tap";
   for (const c of completions) {
-    const b = document.createElement("button");
+    // A chip is two buttons side by side (one can't hold the other): say it, or lift it.
+    // The first one's click is handled on the chip.
+    const b = document.createElement("div");
     b.className = "chip completion";
+    const say = document.createElement("button");
+    say.className = "say";
     const label = document.createElement("span");
     label.textContent = c.text;
-    b.appendChild(label);
-    const lift = document.createElement("span");
+    say.appendChild(label);
+    b.appendChild(say);
+    const lift = document.createElement("button");
     lift.className = "lift";
-    lift.setAttribute("role", "button");
+    lift.setAttribute("aria-label", `Add more words to "${c.text}"`);
     // SVG rather than a "↑" glyph: arrow characters have lopsided font
     // metrics and refuse to centre vertically in the pill.
     lift.innerHTML =
@@ -318,7 +350,7 @@ function renderSuggestions() {
       refresh();
     };
     b.appendChild(lift);
-    b.onclick = () => { if (b.dataset.held) { delete b.dataset.held; return; } words = c.text.split(/\s+/); refresh(); speak(); };
+    b.onclick = () => { if (b.dataset.held) { delete b.dataset.held; return; } words = c.text.split(/\s+/); speak(); };
     attachLongPressForget(b, c.text);
     compEl.appendChild(b);
   }
@@ -338,15 +370,19 @@ function renderSuggestions() {
   if (wordList.length === 0) {
     wordsEl.innerHTML = '<div class="empty">Type the next word below.</div>';
   }
+  refocus();
 }
 
 function refresh() {
+  const refocus = focusSpot();
   renderSentence();
   renderSuggestions();
+  refocus();
 }
 
 // Long-press a suggestion to forget it (learned phrases only - a typo'd sentence would
-// otherwise haunt the suggestions forever). The chip flips to an inline confirm.
+// otherwise haunt the suggestions forever). The chip flips to an inline confirm. (By keyboard:
+// Settings > Learned phrases.)
 function attachLongPressForget(chip, text) {
   let timer = 0, x0 = 0, y0 = 0;
   chip.addEventListener("pointerdown", (e) => {
@@ -361,20 +397,23 @@ function attachLongPressForget(chip, text) {
       q.textContent = learned ? "Forget this phrase?" : "Built-in phrase - it can't be removed.";
       chip.appendChild(q);
       if (learned) {
-        const yes = document.createElement("span");
+        const yes = document.createElement("button");
         yes.className = "lift danger";
-        yes.setAttribute("role", "button");
         yes.textContent = "Forget";
         yes.onclick = (ev) => { ev.stopPropagation(); forgotToast(forgetPhrase(text)); renderSuggestions(); };
         chip.appendChild(yes);
       }
-      const no = document.createElement("span");
+      const no = document.createElement("button");
       no.className = "lift";
-      no.setAttribute("role", "button");
       no.textContent = learned ? "Keep" : "OK";
       no.onclick = (ev) => { ev.stopPropagation(); renderSuggestions(); };
       chip.appendChild(no);
-      setTimeout(() => { if (chip.classList.contains("confirming")) renderSuggestions(); }, 5000);
+      // Goes away by itself, but not while someone has a button of it in focus.
+      const lapse = () => {
+        if (!chip.isConnected) return;
+        if (chip.contains(document.activeElement)) setTimeout(lapse, 5000); else renderSuggestions();
+      };
+      setTimeout(lapse, 5000);
     }, 600);
   });
   const cancel = (e) => {
@@ -475,21 +514,53 @@ async function cacheForget(texts) {
 // --- Piper (vits-web) ------------------------------------------------------
 let tts = null;              // module, once loaded
 let piperReady = false;
-let piperFailed = false;
+let noStore = "";            // why this browser can't keep a voice ("old" or "blocked"), or ""
 
 function setVoiceStatus(html) { $("voiceStatus").innerHTML = html; }
+// The line under the header, for what a toast is too brief for (why a voice isn't there). It goes
+// when the next sentence is said.
+function voiceNote(text) {
+  $("voiceNote").textContent = text;
+  $("voiceNote").hidden = !text;
+}
 
 async function initPiper() {
   try {
     // Self-hosted vits-web (patched: ONNX runtime and phonemizer WASM load from /lib/,
-    // voice models still come from Hugging Face and live in OPFS).
+    // voice models still come from Hugging Face and live in OPFS; the engine runs in a worker).
     tts = await import("./lib/vits-web.js");
     await refreshVoiceStatus();
   } catch (e) {
-    piperFailed = true;
     setVoiceStatus('<span class="status-warn">device voice</span>');
     console.warn("Piper unavailable, falling back to Web Speech:", e);
   }
+}
+
+// Makes a sentence's clip and puts it in the cache. One being made already is shared, so saying a
+// sentence again while it is on its way doesn't make it twice.
+const making = new Map(); // "voice|sentence" -> promise of the clip
+let misses = 0;           // failures in a row
+function makeClip(voice, text) {
+  const key = voice + "|" + text;
+  if (!making.has(key)) {
+    making.set(key, tts.predict({ text, voiceId: voice }).then((blob) => {
+      misses = 0;
+      cachePut(voice, text, blob);
+      return blob;
+    }, (e) => {
+      if (e.kind === "missing") refreshVoiceStatus();                 // its files have gone: offer them again
+      else if (e.kind !== "text" && ++misses >= 2) voiceBroken();     // "text": nothing in it to say, such as "…"
+      throw e;
+    }).finally(() => making.delete(key)));
+  }
+  return making.get(key);
+}
+// The engine has failed twice running (it already starts itself again once each time): stop saying
+// the voice is ready, and go straight to the device voice from here on.
+function voiceBroken() {
+  piperReady = false;
+  setVoiceStatus('<span class="status-warn">device voice</span>');
+  voiceNote("The downloaded voice couldn't start, so this device's own voice is used instead. To try it again, close Talking Hurts and open it again.");
 }
 
 // The Help tab must never wait on synthesis: as soon as a voice is ready, quietly
@@ -507,9 +578,8 @@ async function precacheHelpAudio() {
       // Checked again after the wait: predicting with a voice that isn't downloaded would
       // download it from Hugging Face without the person asking.
       if (!piperReady || voiceId !== voice) break;
-      const blob = await tts.predict({ text, voiceId: voice });
-      await cachePut(voice, text, blob);
-      await new Promise((r) => setTimeout(r, 250)); // keep the UI responsive
+      await makeClip(voice, text);
+      await new Promise((r) => setTimeout(r, 250)); // let a sentence being said go first
     }
   } catch (e) {
     console.warn("Help pre-cache stopped:", e);
@@ -519,25 +589,53 @@ async function precacheHelpAudio() {
 }
 
 // Re-evaluate whether the currently selected voice is downloaded.
+let voiceCheck = 0;
 async function refreshVoiceStatus() {
   if (!tts) return;
+  const check = ++voiceCheck;
   piperReady = false;
-  const stored = await tts.stored();
-  if (stored.includes(voiceId)) {
+  const voice = voiceId;
+  if (downloading === voice) { setVoiceStatus("downloading…"); return; }
+  let stored = [];
+  noStore = "";
+  try { stored = await tts.stored(); } catch (e) { noStore = "blocked"; console.warn("Voice storage unavailable:", e); }
+  // Only offer a download this browser can keep: 60 MB is a lot to fetch for nothing.
+  if (!stored.includes(voice) && !noStore) noStore = (await tts.cantStore?.()) || "";
+  if (check !== voiceCheck) return; // something changed meanwhile: that change's own check sets the status
+  if (stored.includes(voice)) {
     piperReady = true;
     setVoiceStatus('<span class="status-ok">● ready</span>');
-    precacheHelpAudio();
+    // Then have the engine loaded and waiting before the first sentence.
+    precacheHelpAudio().then(() => { if (piperReady && voice === voiceId) tts.warm?.(voice); });
+  } else if (noStore) {
+    setVoiceStatus('<span class="status-warn">device voice</span>');
   } else {
     setVoiceStatus('<button id="dlVoice">Download (~60 MB)</button>');
     $("dlVoice").onclick = downloadVoice;
   }
 }
 
-let downloading = false;
+function downloadProblem(e) {
+  if (e.kind === "http") {
+    return e.status === 429 || e.status >= 500
+      ? `the site that keeps the voices is busy or down (error ${e.status}). Try again in a few minutes.`
+      : `the site that keeps the voices refused it (error ${e.status}). Try again later, or pick another voice.`;
+  }
+  if (e.kind === "network") {
+    return navigator.onLine === false ? "this device is offline. Try again when it has a connection."
+      : "the connection failed. Check it, then try again.";
+  }
+  if (e.kind === "cut") return "it didn't all arrive. Try again, on Wi-Fi if you can.";
+  if (e.kind === "full") return "there isn't enough free space on this device. It needs about 60 MB: make some room, then try again.";
+  return "this browser wouldn't store it. Private browsing can cause that.";
+}
+
+let downloading = ""; // the voice being downloaded, one at a time
 async function downloadVoice() {
-  if (downloading || !tts) return;
-  downloading = true;
-  const wanted = voiceId;
+  if (!tts) return;
+  if (downloading) { voiceNote(`${voiceLabel(downloading)} is still downloading. Try this one when it has finished.`); return; }
+  const wanted = downloading = voiceId;
+  voiceNote("");
   setVoiceStatus("downloading… 0%");
   try {
     await tts.download(wanted, (p) => {
@@ -549,14 +647,10 @@ async function downloadVoice() {
     });
   } catch (e) {
     console.warn("Voice download failed:", e);
-    if (voiceId === wanted) {
-      setVoiceStatus('<span class="status-warn">download failed</span>');
-      downloading = false;
-      return;
-    }
+    voiceNote(`${voiceLabel(wanted)} didn't download: ${downloadProblem(e)}`);
   }
-  downloading = false;
-  await refreshVoiceStatus();
+  downloading = "";
+  await refreshVoiceStatus(); // "ready" only if it is really there; otherwise Download again
 }
 
 function renderVoices() {
@@ -572,6 +666,8 @@ function renderVoices() {
   sel.onchange = () => {
     voiceId = sel.value;
     store(LS_VOICE, voiceId);
+    voiceNote("");
+    misses = 0;
     refreshVoiceStatus();
   };
 }
@@ -607,23 +703,24 @@ function notSpoken(reason) {
   const why = reason || (!synth ? "this browser has no built-in voice"
     : online ? "the device voice isn't working" : "this device has no voice that works offline");
   const fixes = [];
-  if (tts && !piperReady) fixes.push("download a voice at the top of the app");
+  if (tts && !piperReady && !noStore) fixes.push("download a voice at the top of the app");
   if (synth && !online) fixes.push("allow online voices in Settings");
   $("overlayNote").textContent = `Not spoken: ${why}.` + (fixes.length ? ` To hear it, ${fixes.join(" or ")}.` : "");
   $("overlayNote").hidden = false;
 }
 
-async function webSpeech(text) {
+async function webSpeech(text, late) {
   try {
     const online = settings.onlineVoices === true;
     const all = await deviceVoices();
+    if (late()) return;
     const pool = online ? all : all.filter((v) => v.localService);
     const v = pool.find((v) => v.lang.startsWith("en-GB")) || pool.find((v) => v.lang.startsWith("en"))
            || (online ? null : pool.find((v) => v.default) || pool[0]);
     if (!v && !online) { notSpoken(); return; }
     const u = new SpeechSynthesisUtterance(text);
     if (v) u.voice = v; // online allowed and no English voice: the browser's default
-    u.onerror = (e) => { if (e.error !== "interrupted" && e.error !== "canceled") notSpoken("the device voice failed"); };
+    u.onerror = (e) => { if (e.error !== "interrupted" && e.error !== "canceled" && !late()) notSpoken("the device voice failed"); };
     speechSynthesis.cancel();
     speechSynthesis.speak(u);
   } catch (e) {
@@ -632,29 +729,45 @@ async function webSpeech(text) {
   }
 }
 
+// Every sentence said or shown takes the next number. A clip can take seconds to make on a phone,
+// so when it is ready it is played only if its number is still the latest: an old sentence must
+// never speak over a newer one. Closing the big text doesn't stop what was asked for, but a sentence
+// that still hasn't started a few seconds later is dropped rather than spoken out of nowhere (its
+// clip is kept, so saying it again is instant).
+let turn = 0;
+let closedAt = 0; // when the big text was closed; 0 while it is open
+const LATE_MS = 3000;
+
+function hush() {
+  player.pause();
+  const synth = window.speechSynthesis;
+  if (synth?.speaking || synth?.pending) synth.cancel();
+}
+
 // Audio pipeline only — no learning; the one UI it touches is the not-spoken note. Reused by "say again".
 async function speakText(text) {
+  const mine = ++turn;
+  const late = () => mine !== turn || (closedAt > 0 && Date.now() - closedAt > LATE_MS);
   $("overlayNote").hidden = true;
+  hush();
   // Unlock the audio element inside the tap gesture (iOS requirement).
   player.src = SILENT_WAV;
   player.play().catch(() => {});
 
   try {
     let blob = await cacheGet(voiceId, text);
-    if (!blob && piperReady) {
-      const voice = voiceId; // the clip is filed under the voice that made it
-      blob = await tts.predict({ text, voiceId: voice });
-      cachePut(voice, text, blob);
-    }
+    if (!blob && piperReady) blob = await makeClip(voiceId, text);
+    if (late()) return;
     if (blob) {
       player.src = URL.createObjectURL(blob);
       await player.play();
     } else {
-      await webSpeech(text); // model not downloaded / unavailable
+      await webSpeech(text, late); // model not downloaded / unavailable
     }
   } catch (e) {
+    if (late()) return; // a newer sentence cutting this one's play() short lands here too
     console.warn("Neural speak failed, using device voice:", e);
-    await webSpeech(text);
+    await webSpeech(text, late);
   }
 }
 
@@ -669,18 +782,21 @@ function takeSentence() {
   if (!text) return null;
   lastText = text;
   words = [];
+  voiceNote(""); // read by now, and the phrases need the room
   showOverlay(text);
   try { learn(text); pushHistory(text); } catch (e) { console.warn("Couldn't learn this sentence:", e); }
   try { refresh(); } catch (e) { console.warn("Couldn't refresh suggestions:", e); }
   return text;
 }
 
+let speaking = 0;
 async function speak() {
   const text = takeSentence();
   if (!text) return;
   const btn = $("speakBtn");
   btn.classList.add("busy");
-  try { await speakText(text); } finally { btn.classList.remove("busy"); }
+  speaking++;
+  try { await speakText(text); } finally { if (!--speaking) btn.classList.remove("busy"); }
 }
 
 $("speakBtn").onclick = speak;
@@ -689,14 +805,51 @@ $("againBtn").onclick = (e) => {
   if (lastText) speakText(lastText);
 };
 
+/* ============================== opening and closing ============================== */
+
+// The big text, History and Settings: one at a time, each over the app. While one is open the app
+// behind it is inert, so Tab, a switch or a screen reader stays in it; closing it puts the focus
+// back where it was.
+const SHEETS = ["overlay", "histPanel", "setPanel"];
+const isOpen = (id) => $(id).classList.contains("show");
+let refocusApp = null;
+
+function openSheet(id, first) {
+  if (!SHEETS.some(isOpen)) {
+    // Not back into a text box: that would bring a phone's keyboard up over the app.
+    refocusApp = document.activeElement?.matches("input, select") ? null : focusSpot();
+  }
+  $(id).classList.add("show");
+  $("appview").inert = true;
+  $(first).focus({ preventScroll: true });
+}
+function closeSheet(id) {
+  if (!isOpen(id)) return;
+  $("appview").inert = false;
+  refocusApp?.(); // before it is hidden, so a box being typed in there saves as usual
+  if ($(id).contains(document.activeElement) || document.activeElement === document.body) $("speakBtn").focus({ preventScroll: true });
+  $(id).classList.remove("show");
+  if (id === "overlay") closedAt = Date.now();
+}
+document.addEventListener("keydown", (e) => {
+  const id = SHEETS.find(isOpen);
+  if (!id) return;
+  if (e.key === "Escape" && !e.isComposing) { e.preventDefault(); closeSheet(id); }
+  // Enter held down on Speak must not go on to press Close.
+  else if (id === "overlay" && e.repeat && e.key === "Enter") e.preventDefault();
+});
+
 /* ============================== big-text overlay ============================== */
 
 function showOverlay(text) {
+  turn++; // whatever was being said or made is over
+  hush();
+  closedAt = 0;
   $("overlayText").textContent = text;
   $("overlayNote").hidden = true;
-  $("overlay").classList.add("show");
+  openSheet("overlay", "overlayClose");
 }
-$("overlay").onclick = () => $("overlay").classList.remove("show");
+$("overlay").onclick = () => closeSheet("overlay"); // Close is inside it, so it needs nothing more
 $("showBtn").onclick = () => takeSentence();
 
 /* ============================== history sheet ============================== */
@@ -725,7 +878,7 @@ function renderHistory() {
     when.textContent = timeAgo(h.t);
     b.appendChild(when);
     b.onclick = () => {
-      $("histPanel").classList.remove("show");
+      closeSheet("histPanel");
       lastText = h.text;
       showOverlay(h.text);
       speakText(h.text); // no learn(): repeating isn't a new use
@@ -734,9 +887,10 @@ function renderHistory() {
   }
 }
 
-$("histBtn").onclick = () => { renderHistory(); $("histPanel").classList.add("show"); };
+$("histBtn").onclick = () => { renderHistory(); openSheet("histPanel", "histClose"); };
+$("histClose").onclick = () => closeSheet("histPanel");
 $("histPanel").onclick = (e) => {
-  if (e.target.id === "histPanel") $("histPanel").classList.remove("show");
+  if (e.target.id === "histPanel") closeSheet("histPanel");
 };
 
 /* ============================== toast ============================== */
@@ -916,7 +1070,12 @@ async function renderVoiceStore() {
   let stored = [];
   try { stored = await tts.stored(); } catch { /* leave empty */ }
   if (stored.length === 0) {
-    list.innerHTML = '<div class="empty">No voices downloaded yet - pick one at the top and tap Download.</div>';
+    const why = { old: "This browser can't keep a downloaded voice, so this device's own voice is used. On an iPhone or iPad, downloaded voices need iOS 26 or later.",
+      blocked: "This browser isn't letting the app store a voice (private browsing often does this), so this device's own voice is used." };
+    const none = document.createElement("div");
+    none.className = "empty";
+    none.textContent = why[noStore] || "No voices downloaded yet - pick one at the top and tap Download.";
+    list.appendChild(none);
   }
   for (const id of stored) {
     const row = document.createElement("div");
@@ -1019,10 +1178,11 @@ $("setBtn").onclick = () => {
     pc.appendChild(o);
   }
   renderSettings();
-  $("setPanel").classList.add("show");
+  openSheet("setPanel", "setClose");
 };
+$("setClose").onclick = () => closeSheet("setPanel");
 $("setPanel").onclick = (e) => {
-  if (e.target.id === "setPanel") $("setPanel").classList.remove("show");
+  if (e.target.id === "setPanel") closeSheet("setPanel");
 };
 
 /* ============================== export / import ============================== */

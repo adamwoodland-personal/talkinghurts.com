@@ -10,7 +10,8 @@ A free, fully client-side communication aid for people who temporarily cannot sp
 - Learns locally: every spoken sentence becomes a one-tap suggestion, weighted by use,
   per context. The model and settings stay in the browser's local storage on the device -
   no accounts, no tracking.
-- Optional natural neural voices (Piper, ~60 MB one-time download) with sentence-level
+- Optional natural neural voices (Piper, ~60 MB one-time download; iOS 26 or later on an
+  iPhone or iPad) with sentence-level
   prosody; falls back to the device's built-in speech otherwise, using only voices that run
   on the device (a browser's online voices only if switched on in Settings, and those may
   send the spoken sentence to the voice's provider). With no such

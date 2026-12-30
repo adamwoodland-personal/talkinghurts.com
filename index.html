@@ -63,7 +63,7 @@
     {
       "@type": "Question",
       "name": "What do the voices sound like?",
-      "acceptedAnswer": { "@type": "Answer", "text": "Out of the box it uses a voice built into your device that works offline (online voices only if you allow them in Settings). If there is none, your sentence still shows in big text. You can optionally download a natural neural voice (Piper, about 60 MB, one-time) that speaks with proper sentence rhythm - much nicer for talking to people all day." }
+      "acceptedAnswer": { "@type": "Answer", "text": "Out of the box it uses a voice built into your device that works offline (online voices only if you allow them in Settings). If there is none, your sentence still shows in big text. You can optionally download a natural neural voice (Piper, about 60 MB, one-time) that speaks with proper sentence rhythm - much nicer for talking to people all day. On an iPhone or iPad, that needs iOS 26 or later." }
     },
     {
       "@type": "Question",
@@ -100,6 +100,8 @@
   </div>
 </header>
 
+<p id="voiceNote" role="status" hidden></p>
+
 <div id="contexts"></div>
 
 <div id="sentenceBar"><span class="placeholder">Tap words below to build a sentence…</span></div>
@@ -124,16 +126,16 @@
 </div>
 </div>
 
-<div id="histPanel">
+<div id="histPanel" role="dialog" aria-modal="true" aria-labelledby="histHead">
   <div id="histSheet">
-    <h2>Recently said — tap to say again</h2>
+    <div class="sheetHead"><h2 id="histHead">Recently said — tap to say again</h2><button id="histClose" class="sheetClose" aria-label="Close history">✕</button></div>
     <div id="histList"></div>
   </div>
 </div>
 
-<div id="setPanel">
+<div id="setPanel" role="dialog" aria-modal="true" aria-labelledby="setHead">
   <div id="setSheet">
-    <h2>Settings</h2>
+    <div class="sheetHead"><h2 id="setHead">Settings</h2><button id="setClose" class="sheetClose" aria-label="Close settings">✕</button></div>
     <label class="setLbl" for="setName">Your name <span class="setHint">adds "My name is …" to Medical and Out</span></label>
     <input id="setName" type="text" autocomplete="name" spellcheck="false" placeholder="e.g. Alex Smith">
     <label class="setLbl" for="setEmergency">Emergency number <span class="setHint">adds "Call … please" to Help</span></label>
@@ -202,7 +204,8 @@
       <p>Out of the box it uses a voice built into your device that works offline (online
       voices only if you allow them in Settings). If there is none, your sentence still shows
       in big text. You can optionally download a natural neural voice (Piper, about 60 MB,
-      one-time) that speaks with proper sentence rhythm - much nicer for talking to people all day.</p>
+      one-time) that speaks with proper sentence rhythm - much nicer for talking to people all day.
+      On an iPhone or iPad, that needs iOS 26 or later.</p>
       <h4>Should I whisper instead?</h4>
       <p>No. The NHS's advice for laryngitis is to "try to speak as little as possible" and "do not talk
       loudly or whisper – both strain your voice". That's what Talking Hurts is for: tap, and your phone
@@ -224,10 +227,13 @@
   </div>
 </div>
 
-<div id="overlay">
+<div id="overlay" role="dialog" aria-modal="true" aria-labelledby="overlayText">
   <div id="overlayNote" role="status" hidden></div>
   <div id="overlayText"></div>
-  <button id="againBtn">🔊 Say again</button>
+  <div id="overlayBtns">
+    <button id="againBtn">🔊 Say again</button>
+    <button id="overlayClose">✕ Close</button>
+  </div>
   <div id="overlayHint">tap anywhere to close</div>
 </div>
 
